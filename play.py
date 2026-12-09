@@ -1,19 +1,75 @@
-from board import Board, Team, score_guesses
+"""Play one game of Codenames as a spymaster against a chosen opponent, at the terminal.
+
+You give a hint and a number each turn; the same guesser both teams use picks the words.
+
+Usage:
+    python play.py                                  # against the random player
+    python play.py 4b:runs/sixth_try/final          # against a trained model
+    python play.py 4b --team red --seed 1234        # choose your side and the board
+"""
+import argparse
+import random
+
+from board import Board, Team
+from game import Game, play_games
 from guesser import Guesser
+from players import HumanPlayer, load_player
 
-b = Board(5)
-g = Guesser()
+REASONS = {
+    "all_words": "found all their words",
+    "opponent_revealed_last": "had their last word revealed by the other team",
+    "assassin": "won because the other team hit the assassin",
+    "turn_limit": "nobody: the turn limit was reached",
+}
 
-print(b.blue)
-print(b.red)
-print(b.bystanders)
-print(b.assassin)
 
-hint = input()
-number = input()
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("opponent", nargs="?", default="random",
+                   help="random | 1.7b | 4b | <model>:<adapter path>")
+    p.add_argument("--team", choices=["blue", "red", "random"], default="random",
+                   help="blue goes first with 9 words, red second with 8")
+    p.add_argument("--seed", type=int, help="board seed (default: a random board)")
+    p.add_argument("--words", help="word list for the random player")
+    args = p.parse_args()
 
-guesses = g.guess(hint, int(number), b)
-print(guesses)
+    seed = args.seed if args.seed is not None else random.randrange(10_000, 1_000_000)
+    you = Team(args.team) if args.team != "random" else random.choice(list(Team))
+    print("Loading...")
+    opponent = load_player(args.opponent, seed=seed, words=args.words)
+    game = Game(Board(seed), {you: HumanPlayer(), you.other: opponent}, Guesser())
 
-score = score_guesses(b, guesses, Team.BLUE)
-print(score)
+    print(f"\nBoard {seed}. You are {you.value.upper()} "
+          f"({'first, 9 words' if you == Team.BLUE else 'second, 8 words'}) "
+          f"against {opponent.name}.")
+
+    def show(game, turn):
+        mine = turn["team"] == you.value
+        who = "You" if mine else "Opponent"
+        if "error" in turn:
+            print(f"\n{who}: hint {turn['hint']!r} was invalid ({turn['error']}). Turn skipped.")
+            return
+        if not mine:
+            print(f"\nOpponent's hint: {turn['hint']} {turn['number']}")
+        label = {you.value: "yours", you.other.value: "theirs",
+                 "bystander": "bystander", "assassin": "ASSASSIN"}
+        print(f"{'Your' if mine else 'Their'} guesses: "
+              + ", ".join(f"{w} ({label[k]})" for w, k in turn["guesses"]))
+
+    play_games([game], on_turn=show)
+
+    board = game.board
+    print("\n" + "=" * 50)
+    if game.winner is None:
+        print(f"Draw: {REASONS['turn_limit']}.")
+    else:
+        winner = "You" if game.winner == you else "Your opponent"
+        print(f"{winner} {REASONS[game.reason]}.")
+    print(f"Your score: {game.score(you):+d}  (your words left: {board.remaining(you)}, "
+          f"theirs: {board.remaining(you.other)})")
+    print(f"\nBlue: {', '.join(board.blue)}\nRed: {', '.join(board.red)}\n"
+          f"Bystanders: {', '.join(board.bystanders)}\nAssassin: {board.assassin}")
+
+
+if __name__ == "__main__":
+    main()
