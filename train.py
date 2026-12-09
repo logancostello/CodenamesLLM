@@ -30,7 +30,7 @@ from trl import GRPOConfig, GRPOTrainer
 
 from board import EVAL_SEEDS, TRAIN_SEED_START, Board, Team
 from guesser import Guesser
-from rewards import INVALID_HINT_REWARD, reward
+from rewards import ASSASSIN_GUESS_REWARD, INVALID_HINT_REWARD, REWARD_RULE, reward
 from spymaster import MODELS, SYSTEM_PROMPT, build_messages
 
 RUNS_DIR = Path(__file__).parent / "runs"
@@ -52,6 +52,8 @@ def parse_args():
     p.add_argument("--top-p", type=float, default=1.0)
     p.add_argument("--max-completion-length", type=int, default=64)
     p.add_argument("--beta", type=float, default=0.0, help="KL penalty to the base model")
+    p.add_argument("--scale-rewards", default="group", choices=["group", "batch", "none"],
+                   help="divide advantages by the std of each board's group, of the whole batch, or not at all")
     p.add_argument("--save-every", type=int, default=25)
     p.add_argument("--n-train-boards", type=int, default=None,
                    help="default: max-steps x boards-per-step, so each board is used once")
@@ -97,7 +99,8 @@ def main():
     if args.resume:
         # Continue exactly as the run was configured, whatever else was passed this time
         saved = json.loads((run_dir / "config.json").read_text())["args"]
-        args = argparse.Namespace(**{**saved, "resume": True})
+        # (options added since the run started keep their defaults)
+        args = argparse.Namespace(**{**vars(args), **saved, "resume": True})
         checkpoints = sorted(run_dir.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[1]))
         if not checkpoints:
             sys.exit(f"No checkpoint to resume from in {run_dir}")
@@ -135,6 +138,8 @@ def main():
             "system_prompt": SYSTEM_PROMPT,
             "example_prompt": dataset[0]["prompt"],
             "invalid_hint_reward": INVALID_HINT_REWARD,
+            "assassin_guess_reward": ASSASSIN_GUESS_REWARD,
+            "reward_rule": REWARD_RULE,
             "guesser_model": "all-MiniLM-L6-v2",
             "team": "BLUE",
             "train_seeds": [train_seeds[0], train_seeds[-1]],
@@ -147,15 +152,17 @@ def main():
         }
         (run_dir / "config.json").write_text(json.dumps(config, indent=2))
 
-    def codenames_reward(completions, seed, completion_ids, trainer_state, **kwargs):
+    def codenames_reward(completions, seed, completion_ids, trainer_state, log_metric=None,
+                         **kwargs):
         """Score every completion and append it to rollouts.jsonl."""
-        rewards = []
+        rewards, game_rewards = [], []
         sample_index = {}
         with open(rollouts_path, "a") as f:
             for reply, s, ids in zip(completions, seed, completion_ids):
                 board = Board(s)
                 r, info = reward(reply, board, Team.BLUE, guesser)
                 rewards.append(float(r))
+                game_rewards.append(info["game_reward"])
                 k = sample_index[s] = sample_index.get(s, -1) + 1
                 f.write(json.dumps({
                     # The update these hints feed into, numbered like metrics.jsonl and
@@ -169,6 +176,8 @@ def main():
                     "truncated": len(ids) >= args.max_completion_length,
                     **info,
                 }) + "\n")
+        if log_metric is not None:  # the plain game score, next to the training reward
+            log_metric("game_reward", sum(game_rewards) / len(game_rewards))
         return rewards
 
     grad_accum = completions_per_step // args.micro_batch
@@ -183,6 +192,7 @@ def main():
         temperature=args.temperature,
         top_p=args.top_p,
         beta=args.beta,
+        scale_rewards=args.scale_rewards,
         activation_checkpointing=True,  # recompute activations to save memory
         logging_steps=1,
         save_steps=args.save_every,

@@ -57,8 +57,9 @@ def main():
         if "error" in info:
             print(f"INVALID:  {info['error']}")
         else:
-            print(f"hint:     {info['hint']} {info['number']}  ->  guesses {info['guesses']}")
-        print(f"reward:   {r}")
+            print(f"targets:  {', '.join(info['targets'])}")
+            print(f"hint:     {info['hint']} ({info['number']})  ->  guesses {info['guesses']}")
+        print(f"reward:   {r}  (game score {info['game_reward']})")
 
     print(f"\nmean reward over {n_games} games: {total / n_games:.2f}")
     if args.thinking:

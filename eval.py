@@ -39,6 +39,13 @@ def summarize(records, n_samples):
         "boards": len(seeds),
         "samples_per_board": n_samples,
         "mean_reward": round(float(scores.mean()), 3),
+        # The plain game score (older eval files have only one score)
+        "mean_game_reward": round(float(np.mean(
+            [r.get("game_reward", r["reward"]) for r in records])), 3),
+        # Of the guesses made, the share that were the model's own targets
+        "target_precision": round(float(np.mean(
+            [g in r["targets"] for r in records if "guesses" in r and "targets" in r
+             for g in r["guesses"]] or [np.nan])), 3),
         "mean_best": round(float(scores.max(axis=1).mean()), 3),
         "mean_worst": round(float(scores.min(axis=1).mean()), 3),
         "best_of_k": best_of,
@@ -85,7 +92,8 @@ def main():
             result["summary"] = summarize(result["records"], result["settings"]["samples"])
             Path(f).write_text(json.dumps(result, indent=1))
             s = result["summary"]
-            print(f"{f}: mean_reward {s['mean_reward']}, mean_number {s['mean_number']}")
+            print(f"{f}: mean_reward {s['mean_reward']}, game {s['mean_game_reward']}, "
+                  f"mean_number {s['mean_number']}")
         return
 
     if args.out:

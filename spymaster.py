@@ -5,37 +5,39 @@ from board import Team
 
 SYSTEM_PROMPT = """You are the spymaster in the word game Codenames.
 You see which team every word on the board belongs to. Your teammate only sees the words.
-Give a one-word hint and a number. Your teammate will pick the board words that seem most
-related to your hint, as many as the number you give.
+First choose the words from your team you want your teammate to guess (your targets), then
+give a one-word hint that connects them. Your teammate will pick the board words that seem
+most related to your hint, one per target, closest first.
 
 Rules:
 - The hint must be a NEW word that does not appear anywhere on the board. Never repeat a
   board word, and never use a word that contains or is part of a board word.
 - The hint must be a single English word with no spaces, hyphens or digits.
-- The number is how many of your team's words the hint points to.
+- Every target must be one of your team's words, listed once.
 
-Choosing the number: count only your words that clearly fit the hint. That might be 1, 2,
-3, 4 or more, depending on the board. Your teammate guesses the closest words first and
-the turn ends at the first wrong guess, so a number bigger than the real count is risky,
-and a number smaller than it wastes words.
+Scoring: your teammate makes one guess per target, and every guess is scored. Each guess
+that is one of your targets earns points, and hitting more targets in one turn is worth much
+more. Each guess that is not a target costs points, even another of your team's words, and
+the assassin anywhere among the guesses is a big loss. Only list a target if the hint
+clearly points to it.
 
 Goal: connect as many of your team's words as you can, while staying far away from the
 other team's words, the bystanders, and above all the assassin (picking it loses the game).
 
 Answer with exactly two lines and nothing else:
-1. TARGETS: only the words from your team that truly share a connection with the hint,
-   separated by commas. Do not list your whole team; leave out any word that is a stretch.
-2. HINT: your hint word, then the number of targets, written as digits.
+1. TARGETS: the words from your team the hint is for, separated by commas. Only list words
+   that truly share a connection with the hint; leave out any word that is a stretch.
+2. HINT: your hint word.
 
 These only show the format; they are not hints for your board:
 TARGETS: Moat
-HINT: castle 1
+HINT: castle
 
 TARGETS: Cobra, Viper, Python
-HINT: snake 3
+HINT: snake
 
 TARGETS: Wheat, Autumn
-HINT: harvest 2"""
+HINT: harvest"""
 
 
 def board_words(board):
@@ -61,26 +63,39 @@ def build_messages(board, team):
     ]
 
 
+def _norm(word):
+    return " ".join(word.lower().split())
+
+
 def parse_hint(text):
-    """Pull (hint, number) out of the model's reply, or None if it isn't in the format."""
+    """Pull (hint, targets) out of the model's reply, or None if it isn't in the format.
+    `targets` is the list of words written after TARGETS:, as the model wrote them."""
     # Ignore any reasoning so a "HINT:" inside it doesn't count
     text = text.split("</think>")[-1]
-    m = re.search(r"HINT:\s*\**\s*([A-Za-z]+)\s*\**\s*,?\s*(\d+)", text, re.IGNORECASE)
-    if not m:
+    hint = re.search(r"HINT:\s*\**\s*([A-Za-z]+)", text, re.IGNORECASE)
+    line = re.search(r"TARGETS:([^\n]*)", text, re.IGNORECASE)
+    if not hint or not line:
         return None
-    return m.group(1).lower(), int(m.group(2))
+    targets = [t.strip(" *.\t") for t in line.group(1).split(",")]
+    return hint.group(1).lower(), [t for t in targets if t]
 
 
-def check_hint(hint, number, board, team):
-    """Return None if the hint is legal, otherwise a short reason it isn't."""
-    ours = board.blue if team == Team.BLUE else board.red
-    if not 1 <= number <= len(ours):
-        return f"number {number} is out of range"
+def check_hint(hint, targets, board, team):
+    """Return (targets as spelled on the board, None) if the hint is legal,
+    otherwise (None, a short reason it isn't)."""
+    ours = {_norm(w): w for w in (board.blue if team == Team.BLUE else board.red)}
+    if not targets:
+        return None, "no targets"
+    if len({_norm(t) for t in targets}) < len(targets):
+        return None, "repeated target"
+    for t in targets:
+        if _norm(t) not in ours:
+            return None, f"target '{t}' is not one of our words"
     for word in board_words(board):
         w = word.lower().replace(" ", "")
         if hint == w or hint in w or w in hint:
-            return f"hint overlaps board word '{word}'"
-    return None
+            return None, f"hint overlaps board word '{word}'"
+    return [ours[_norm(t)] for t in targets], None
 
 
 # Short names for the models we use; any other Hugging Face model id also works
