@@ -97,11 +97,12 @@ Rules:
 - The hint must be a single English word with no spaces, hyphens or digits.
 - Every target must be one of your team's words, listed once.
 
-Scoring: your teammate makes one guess per target, and every guess is scored. Each guess
-that is one of your targets earns points, and hitting more targets in one turn is worth much
-more. Each guess that is not a target costs points, even another of your team's words, and
-the assassin anywhere among the guesses is a big loss. Only list a target if the hint
-clearly points to it.
+How a turn plays out: your teammate makes up to one guess per target, closest to your hint
+first. Guessing continues while the guesses are your team's words and stops at the first
+word that isn't. Every word of yours that gets guessed counts, even one you didn't list. A
+word of the other team's is revealed for them, a bystander just ends the turn, and the
+assassin loses the game. The first team to have all its words revealed wins. A hint that
+breaks the rules wastes your turn. Only add a target if the hint clearly points to it.
 
 Goal: connect as many of your team's words as you can, while staying far away from the
 other team's words, the bystanders, and above all the assassin (picking it loses the game).
@@ -155,6 +156,23 @@ def parse_reply(text):
     return hint, number, targets
 
 
+def chat_prompt(tokenizer, system_prompt, view):
+    """The exact text an LLM spymaster is given for `view` (non-thinking mode)."""
+    messages = [{"role": "system", "content": system_prompt},
+                {"role": "user", "content": board_message(view)}]
+    return tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+
+
+def hint_from_reply(reply, stated_number=False):
+    """Turn an LLM reply into a Hint. The number is the count of TARGETS, or with
+    `stated_number` (runs 1-3's format) the number written after the hint."""
+    word, stated, targets = parse_reply(reply)
+    if stated_number:
+        return Hint(word, stated, None, reply, {"targets_written": targets})
+    return Hint(word, len(targets) if targets else None, targets, reply)
+
+
 class LLMPlayer(Player):
     """A Qwen model, optionally with trained LoRA weights, generating greedily by default.
 
@@ -190,10 +208,7 @@ class LLMPlayer(Player):
         self.max_new_tokens = max_new_tokens
 
     def prompt(self, view):
-        messages = [{"role": "system", "content": self.system_prompt},
-                    {"role": "user", "content": board_message(view)}]
-        return self.tokenizer.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        return chat_prompt(self.tokenizer, self.system_prompt, view)
 
     def generate(self, prompts):
         replies = []
@@ -209,14 +224,8 @@ class LLMPlayer(Player):
         return replies
 
     def give_hints(self, views):
-        hints = []
-        for reply in self.generate([self.prompt(v) for v in views]):
-            word, stated, targets = parse_reply(reply)
-            if self.stated_number:
-                hints.append(Hint(word, stated, None, reply, {"targets_written": targets}))
-            else:
-                hints.append(Hint(word, len(targets) if targets else None, targets, reply))
-        return hints
+        return [hint_from_reply(r, self.stated_number)
+                for r in self.generate([self.prompt(v) for v in views])]
 
 
 def load_player(spec, seed=0, words=None, random_max=3, temperature=0.0):

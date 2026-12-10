@@ -47,7 +47,8 @@ def main():
         mine = turn["team"] == you.value
         who = "You" if mine else "Opponent"
         if "error" in turn:
-            print(f"\n{who}: hint {turn['hint']!r} was invalid ({turn['error']}). Turn skipped.")
+            print(f"\n{who}: hint {turn['hint']!r} was invalid ({turn['error']}). Turn over, and "
+                  f"{turn['penalty_reveal']} ({'theirs' if mine else 'yours'}) is revealed as a penalty.")
             return
         if not mine:
             print(f"\nOpponent's hint: {turn['hint']} {turn['number']}")
