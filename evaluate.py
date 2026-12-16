@@ -35,10 +35,17 @@ HERE = Path(__file__).parent
 
 def player_stats(records, which):
     """Per-turn stats for player 1 or 2 (`which`), over every turn it took."""
-    turns = [t for r in records for t in r["turns"]
-             if (t["team"] == r["player1_team"]) == (which == 1)]
+    mine = lambda r, t: (t["team"] == r["player1_team"]) == (which == 1)
+    turns = [t for r in records for t in r["turns"] if mine(r, t)]
     played = [t for t in turns if "error" not in t]
+    # Valid hints the game didn't end during (a win can stop a turn early)
+    unfinished = [t for r in records for i, t in enumerate(r["turns"])
+                  if mine(r, t) and "error" not in t and i < len(r["turns"]) - 1]
     own = lambda t: sum(k == t["team"] for _, k in t["guesses"])
+    hit = lambda t, kind: any(k == kind for _, k in t["guesses"])
+    opponent = lambda t: any(k not in (t["team"], "bystander", "assassin") for _, k in t["guesses"])
+    # The guesser stopped before N guesses on its own: no wrong word ended the turn
+    gave_up = lambda t: len(t["guesses"]) < t["number"] and own(t) == len(t["guesses"])
     rate = lambda xs: round(float(np.mean(xs)), 3) if xs else None
     return {
         "turns": len(turns),
@@ -53,9 +60,18 @@ def player_stats(records, which):
         },
         # Own words revealed per turn taken (invalid turns count as 0)
         "own_words_per_turn": rate([own(t) for t in turns]),
-        # Of valid hints: every guess was the team's own word / the assassin was guessed
+        # Of valid hints: every guess was the team's own word
         "all_guesses_right_rate": rate([own(t) == t["number"] for t in played]),
-        "assassin_per_hint": rate([any(k == "assassin" for _, k in t["guesses"]) for t in played]),
+        # Of valid hints, the share where the guesser hit at least one of the team's words, or
+        # ended the turn on the other team's word / a bystander / the assassin
+        "own_per_hint": rate([own(t) > 0 for t in played]),
+        "opponent_per_hint": rate([opponent(t) for t in played]),
+        "bystander_per_hint": rate([hit(t, "bystander") for t in played]),
+        "assassin_per_hint": rate([hit(t, "assassin") for t in played]),
+        # Of valid hints (in turns the game didn't end during): the guesser made fewer than N
+        # guesses because no other word clearly fit; and the subset where it guessed nothing
+        "guesser_gave_up_per_hint": rate([gave_up(t) for t in unfinished]),
+        "no_guesses_per_hint": rate([not t["guesses"] for t in unfinished]),
     }
 
 
@@ -101,6 +117,8 @@ def main():
     p.add_argument("--random-max", type=int, default=3, help="random player's largest number")
     p.add_argument("--temperature", type=float, default=0.7, help="recommended by qwen")
     p.add_argument("--max-turns", type=int, default=50)
+    p.add_argument("--guesser", default="combined",
+                   help="combined | minilm | qwen | glove | numberbatch | a sentence-transformers id")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out")
     p.add_argument("--resummarize", nargs="+", metavar="FILE",
@@ -118,12 +136,13 @@ def main():
     if not (args.player1 and args.player2):
         p.error("give two players, e.g. `python evaluate.py 4b random`")
 
-    load = lambda spec, seed: load_player(spec, seed, args.words, args.random_max, args.temperature)
+    guesser = Guesser(args.guesser)
+    load = lambda spec, seed: load_player(spec, seed, args.words, args.random_max, args.temperature,
+                                          guesser)
     # The same model on both sides is loaded once; two random players get different seeds
     player = load(args.player1, args.seed)
     opponent = player if args.player2 == args.player1 and args.player1 != "random" \
         else load(args.player2, args.seed + 1)
-    guesser = Guesser()
 
     games, player_side = [], []
     for s in list(EVAL_SEEDS)[: args.boards]:

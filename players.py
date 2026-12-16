@@ -52,6 +52,64 @@ class RandomPlayer(Player):
         return hints
 
 
+class OraclePlayer(Player):
+    """The best guaranteed-safe hint for the game's own guesser.
+
+    The guesser is deterministic, so for any hint word we can see exactly what it would guess.
+    A hint is safe for N guesses if the guesser would guess N words and all N are ours; the
+    combined guesser only guesses words it is confident about, so the oracle's hints are
+    reasonable ones too. The oracle tries every legal word in its word list and gives the one
+    that is safe for the most of our words (at most `max_number`, if given), with that N.
+    Among equally good hints it picks the one with the widest gap between the Nth word and the
+    next.
+
+    It never takes a risk, so every turn it reveals exactly N of its words. With max_number=1
+    it is the one-word baseline."""
+
+    def __init__(self, words_path=HERE / "common_words.txt", max_number=None, guesser=None):
+        import numpy as np
+        from guesser import Guesser
+        self.np = np
+        self.guesser = guesser or Guesser()
+        self.words = [w.strip().lower() for w in Path(words_path).read_text().splitlines()
+                      if w.strip()]
+        self.max_number = max_number
+        self.name = f"oracle:{max_number}" if max_number else "oracle"
+
+    def hint_for(self, view):
+        np = self.np
+        board = view.board_words
+        ours = set(view.ours)
+        # how the guesser rates every word in the list as a hint: vocab x board
+        scores = np.nan_to_num(self.guesser.scores(self.words, board), nan=-np.inf)
+        order = np.argsort(-scores, axis=1, kind="stable")              # closest first
+        ranked = np.take_along_axis(scores, order, axis=1)
+        own_sorted = np.array([w in ours for w in board])[order]
+        n = np.cumprod(own_sorted, axis=1).sum(axis=1)                   # ours before the first other
+        if self.guesser.min_z is not None:                               # ... that it would guess
+            n = np.minimum(n, np.cumprod(ranked >= self.guesser.min_z, axis=1).sum(axis=1))
+        n = np.minimum(n, self.max_number or len(board))
+        rows = np.arange(len(self.words))
+        gap = ranked[rows, np.maximum(n - 1, 0)] - ranked[rows, n]
+        for i in np.lexsort((-gap, -n)):  # most words first, then the clearest
+            if n[i] == 0:
+                break
+            word, k = self.words[i], int(n[i])
+            guesses = self.guesser.guess(word, k, board)  # double-check with the guesser itself
+            if (hint_problem(word, board) is None and len(guesses) == k
+                    and all(g in ours for g in guesses)):
+                return Hint(word, k, guesses)
+        # No safe hint (hasn't happened yet): the legal word closest to any of ours
+        own_cols = [j for j, w in enumerate(board) if w in ours]
+        for i in np.argsort(-scores[:, own_cols].max(axis=1)):
+            if hint_problem(self.words[i], board) is None:
+                j = own_cols[int(scores[i, own_cols].argmax())]
+                return Hint(self.words[i], 1, [board[j]], extra={"no_safe_hint": True})
+
+    def give_hints(self, views):
+        return [self.hint_for(view) for view in views]
+
+
 class HumanPlayer(Player):
     """Asks at the terminal for a hint and a number, e.g. "ocean 2". Re-asks until the hint is
     legal, so a typo doesn't cost the turn."""
@@ -99,10 +157,11 @@ Rules:
 
 How a turn plays out: your teammate makes up to one guess per target, closest to your hint
 first. Guessing continues while the guesses are your team's words and stops at the first
-word that isn't. Every word of yours that gets guessed counts, even one you didn't list. A
-word of the other team's is revealed for them, a bystander just ends the turn, and the
-assassin loses the game. The first team to have all its words revealed wins. A hint that
-breaks the rules wastes your turn. Only add a target if the hint clearly points to it.
+word that isn't. Your teammate only guesses words the hint clearly points to. Every word of 
+yours that gets guessed counts, even one you didn't list. A word of the other team's is 
+revealed for them, a bystander just ends the turn, and the assassin loses the game. 
+The first team to have all its words revealed wins. A hint that breaks the rules wastes 
+your turn. Only add a target if the hint clearly points to it.
 
 Goal: connect as many of your team's words as you can, while staying far away from the
 other team's words, the bystanders, and above all the assassin (picking it loses the game).
@@ -228,12 +287,20 @@ class LLMPlayer(Player):
                 for r in self.generate([self.prompt(v) for v in views])]
 
 
-def load_player(spec, seed=0, words=None, random_max=3, temperature=0.0):
-    """A player from a spec: random | human | 1.7b | 4b | <model>:<adapter path>."""
+def load_player(spec, seed=0, words=None, random_max=3, temperature=0.0, guesser=None):
+    """A player from a spec:
+        random | human | 1.7b | 4b | <model>:<adapter path>
+        oracle        the best safe hint for the guesser, as many words as it can get
+        oracle:<N>    the same, but never more than N words a hint (oracle:1 = one word a turn)"""
     if spec == "random":
         return RandomPlayer(words or HERE / "common_words.txt", seed=seed,
                             max_number=random_max)
     if spec == "human":
         return HumanPlayer()
+    if spec == "oracle" or spec.startswith("oracle:"):
+        cap = spec.partition(":")[2]
+        # the oracle searches against the game's own guesser
+        return OraclePlayer(words or HERE / "common_words.txt", int(cap) if cap else None,
+                            guesser=guesser)
     model, _, adapter = spec.partition(":")
     return LLMPlayer(model, adapter or None, temperature=temperature)

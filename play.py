@@ -26,18 +26,21 @@ REASONS = {
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("opponent", nargs="?", default="random",
-                   help="random | 1.7b | 4b | <model>:<adapter path>")
+                   help="random | oracle | oracle:<max words> | 1.7b | 4b | <model>:<adapter path>")
     p.add_argument("--team", choices=["blue", "red", "random"], default="random",
                    help="blue goes first with 9 words, red second with 8")
     p.add_argument("--seed", type=int, help="board seed (default: a random board)")
     p.add_argument("--words", help="word list for the random player")
+    p.add_argument("--guesser", default="combined",
+                   help="combined | minilm | qwen | glove | numberbatch | a sentence-transformers id")
     args = p.parse_args()
 
     seed = args.seed if args.seed is not None else random.randrange(10_000, 1_000_000)
     you = Team(args.team) if args.team != "random" else random.choice(list(Team))
     print("Loading...")
-    opponent = load_player(args.opponent, seed=seed, words=args.words)
-    game = Game(Board(seed), {you: HumanPlayer(), you.other: opponent}, Guesser())
+    guesser = Guesser(args.guesser)
+    opponent = load_player(args.opponent, seed=seed, words=args.words, guesser=guesser)
+    game = Game(Board(seed), {you: HumanPlayer(), you.other: opponent}, guesser)
 
     print(f"\nBoard {seed}. You are {you.value.upper()} "
           f"({'first, 9 words' if you == Team.BLUE else 'second, 8 words'}) "
@@ -54,8 +57,12 @@ def main():
             print(f"\nOpponent's hint: {turn['hint']} {turn['number']}")
         label = {you.value: "yours", you.other.value: "theirs",
                  "bystander": "bystander", "assassin": "ASSASSIN"}
+        guesses = turn["guesses"]
         print(f"{'Your' if mine else 'Their'} guesses: "
-              + ", ".join(f"{w} ({label[k]})" for w, k in turn["guesses"]))
+              + (", ".join(f"{w} ({label[k]})" for w, k in guesses) or "none"))
+        if len(guesses) < turn["number"] and (not guesses or guesses[-1][1] == turn["team"]) \
+                and not game.over:
+            print("  (the guesser stopped: no other word clearly fits the hint)")
 
     play_games([game], on_turn=show)
 

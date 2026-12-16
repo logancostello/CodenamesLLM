@@ -47,10 +47,10 @@ def parse_args():
     p.add_argument("--run-name", required=True)
     p.add_argument("--resume", action="store_true", help="continue from the latest checkpoint")
     p.add_argument("--model", default="4b", help=f"one of {', '.join(MODELS)} or a model id")
-    p.add_argument("--max-steps", type=int, default=300)
+    p.add_argument("--max-steps", type=int, default=150)
     p.add_argument("--boards-per-step", type=int, default=8)
-    p.add_argument("--generations", type=int, default=8, help="hints sampled per position")
-    p.add_argument("--micro-batch", type=int, default=16, help="completions per forward/backward")
+    p.add_argument("--generations", type=int, default=16, help="hints sampled per position")
+    p.add_argument("--micro-batch", type=int, default=8, help="completions per forward/backward")
     p.add_argument("--learning-rate", type=float, default=2e-5)
     p.add_argument("--lora-r", type=int, default=16)
     p.add_argument("--lora-alpha", type=int, default=32)
@@ -58,7 +58,7 @@ def parse_args():
     p.add_argument("--top-p", type=float, default=1.0)
     p.add_argument("--max-completion-length", type=int, default=64)
     p.add_argument("--beta", type=float, default=0.0, help="KL penalty to the base model")
-    p.add_argument("--scale-rewards", default="group", choices=["group", "batch", "none"],
+    p.add_argument("--scale-rewards", default="none", choices=["group", "batch", "none"],
                    help="divide advantages by the std of each position's group, of the batch, "
                         "or not at all")
     p.add_argument("--team", default="both", choices=["blue", "red", "both"],
@@ -66,6 +66,8 @@ def parse_args():
     p.add_argument("--max-revealed", type=int, default=8,
                    help="reveal 0..N of each team's words first, for boards in progress "
                         "(the assassin and bystanders stay hidden); 0 = always a fresh board")
+    p.add_argument("--guesser", default="combined",
+                   help="combined | minilm | qwen | glove | numberbatch (see guesser.py)")
     p.add_argument("--save-every", type=int, default=25)
     p.add_argument("--n-train-boards", type=int, default=None,
                    help="default: max-steps x boards-per-step, so each board is used once")
@@ -103,8 +105,19 @@ class MetricsLogger(TrainerCallback):
         self.path = path
 
     def on_log(self, args, state, control, logs=None, **kwargs):
+        memory = {}
+        if torch.backends.mps.is_available():
+            # GPU memory the process holds; if this climbs past the machine's RAM, it swaps and crawls
+            memory["mps_gb"] = round(torch.mps.driver_allocated_memory() / 1e9, 2)
         with open(self.path, "a") as f:
-            f.write(json.dumps({"step": state.global_step, "time": time.time(), **(logs or {})}) + "\n")
+            f.write(json.dumps({"step": state.global_step, "time": time.time(),
+                                **(logs or {}), **memory}) + "\n")
+
+    def on_step_end(self, args, state, control, **kwargs):
+        # The MPS allocator keeps freed blocks; varying sequence lengths make that pile grow
+        # every step until the machine swaps. Hand them back after each update.
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
 
 def main():
@@ -137,7 +150,7 @@ def main():
 
     tokenizer = AutoTokenizer.from_pretrained(model_id, padding_side="left")
     model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.bfloat16)
-    guesser = Guesser()
+    guesser = Guesser(args.guesser)
 
     # Training boards never overlap the evaluation boards
     n_boards = args.n_train_boards or args.max_steps * args.boards_per_step
