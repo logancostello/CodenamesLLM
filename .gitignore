@@ -228,3 +228,4 @@ runs/
 .DS_Store
 inspect_run.py
 vectors/
+tables/

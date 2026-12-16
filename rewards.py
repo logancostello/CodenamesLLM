@@ -39,3 +39,21 @@ def move_reward(board, team, hint, guesser):
     else:
         after = board_score(b, team)
     return float(after - before), record
+
+
+WIN_PROB_RULE = ("chance of beating oracle:N after our move (winprob.py), from the board left by the "
+                 "move and an outcome table of our own recent turns; game over = 1 or 0")
+
+
+def win_prob_reward(board, team, hint, guesser, win_prob):
+    """Play `hint` for `team` on a copy of `board`; the reward is our chance of winning after it,
+    with the opponent to move. Returns (reward, the turn's record, the board after the move)."""
+    b = copy_board(board)
+    game = Game(b, {}, guesser)
+    game.team = team
+    record = game.play_turn(hint, b.view(team))
+    if game.over:
+        reward = 1.0 if game.winner == team else 0.0
+    else:
+        reward = win_prob.their_move(b.remaining(team), b.remaining(team.other))
+    return reward, record, b
